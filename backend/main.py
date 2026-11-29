@@ -10,7 +10,8 @@ from fastapi import FastAPI, HTTPException   # fastapi
 # Everything not marked with a library name is plain Python.
 from datetime import datetime, timedelta, timezone   # datetime (standard library)
 
-IST = timezone(timedelta(hours=5, minutes=30))       # datetime
+IST = timezone(timedelta(hours=5, minutes=30))      
+
 
 BASE = "https://codeforces.com/api"
 FEATURES = ["rating", "user_rating", "rating_diff", "solved_before", "tag_rate"]
@@ -25,6 +26,8 @@ model = joblib.load(MODEL_PATH)              # joblib: loaded once
 
 problem_cache = []                           # problem list, downloaded once
 last_call = 0.0
+cache = {}                       # (handle, limit) -> (saved_time, result)
+CACHE_SECONDS = 600              # 10 minutes
 
 
 def api(method, **params):
@@ -85,12 +88,12 @@ def get_user_state(handle):
             else:
                 failed_subs[t] += 1
 
-            if accepted and key not in solved:
-             solved.add(key)
-             if "rating" in problem:
+        if accepted and key not in solved:
+            solved.add(key)
+            if "rating" in problem:
                 by_rating[problem["rating"]] += 1
-             day = datetime.fromtimestamp(sub["creationTimeSeconds"], IST).date().isoformat()   # datetime
-             by_day[day] += 1
+            day = datetime.fromtimestamp(sub["creationTimeSeconds"], IST).date().isoformat()   # datetime
+            by_day[day] += 1
 
     return {
         "rating": history[-1]["newRating"],
@@ -146,7 +149,13 @@ def predict(rating: int, user_rating: int, solved_before: int, tag_rate: float =
 
 
 @app.get("/recommend/{handle}")
-def recommend(handle: str, limit: int = 10):
+def recommend(handle: str, limit: int = 10, refresh: bool = False):
+    cache_key = (handle.lower(), limit)
+    if not refresh and cache_key in cache:
+        saved_time, result = cache[cache_key]
+        if time.time() - saved_time < CACHE_SECONDS:     # time: still fresh?
+            return result
+
     state = get_user_state(handle)
     topics = topic_scores(state)
     weak = [t["tag"] for t in topics[:5]]
@@ -194,7 +203,7 @@ def recommend(handle: str, limit: int = 10):
             if count == 2:
                 break
 
-    return {
+    result = {
         "handle": handle,
         "rating": state["rating"],
         "solved": len(state["solved"]),
@@ -203,4 +212,7 @@ def recommend(handle: str, limit: int = 10):
         "recommendations": final[:limit],
         "solved_by_rating": dict(sorted(state["by_rating"].items())),
         "solved_by_day": dict(sorted(state["by_day"].items())),
+
     }
+    cache[cache_key] = (time.time(), result)                   # time
+    return result
